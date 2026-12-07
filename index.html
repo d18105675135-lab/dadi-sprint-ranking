@@ -123,6 +123,29 @@
   .edit-panel.show{display:block;}
   .edit-title{font-size:14px;font-weight:700;color:#46586e;margin-bottom:10px;}
 
+  .modal{
+    position:fixed;inset:0;z-index:1000;display:none;
+    align-items:center;justify-content:center;
+    padding:calc(20px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+    background:rgba(20,36,58,.66);
+  }
+  .modal.show{display:flex;}
+  .modal-inner{
+    width:100%;max-width:420px;max-height:100%;
+    background:#fff;border-radius:18px;padding:16px;
+    box-shadow:0 16px 40px rgba(0,0,0,.22);
+    display:flex;flex-direction:column;
+  }
+  .modal-title{font-size:17px;font-weight:800;text-align:center;}
+  .modal-tip{font-size:12px;color:#7c8998;text-align:center;margin:6px 0 12px;line-height:1.5;}
+  #previewImage{
+    display:block;width:100%;max-height:58vh;object-fit:contain;
+    border:1px solid var(--line);border-radius:10px;background:#fff;
+  }
+  .modal-actions{display:flex;gap:10px;margin-top:12px;}
+  .modal-actions .btn{flex:1;height:46px;}
+  .modal-actions .btn-flat{background:#e9eef5;color:#5f6d7d;box-shadow:none;font-size:15px;}
+
   #toast{
     position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));
     transform:translateX(-50%) translateY(16px);
@@ -195,6 +218,18 @@
       <button type="button" class="btn btn-primary" id="saveUpdateBtn">保存更新</button>
     </div>
   </details>
+
+  <div class="modal" id="imageModal" aria-hidden="true">
+    <div class="modal-inner">
+      <div class="modal-title">排行榜图片已生成</div>
+      <div class="modal-tip">手机上长按图片保存到相册；电脑上点击下方按钮保存</div>
+      <img id="previewImage" alt="大帝短跑排行榜">
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary" id="downloadImageBtn">保存图片</button>
+        <button type="button" class="btn btn-flat" id="closeModalBtn">关闭</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
 
@@ -444,16 +479,61 @@
   });
 
   // 导出高清 PNG
-  function loadHtml2Canvas() {
+  var currentImageUrl = null;
+
+  function loadScriptWithFallback(urls, index) {
+    index = index || 0;
     return new Promise(function (resolve, reject) {
       if (window.html2canvas) return resolve(window.html2canvas);
+      if (index >= urls.length) return reject(new Error('导出组件加载失败，请检查网络'));
       var script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js';
-      script.onload = function () { window.html2canvas ? resolve(window.html2canvas) : reject(new Error('组件加载失败')); };
-      script.onerror = function () { reject(new Error('组件加载失败，请检查网络')); };
+      var timer = setTimeout(function () {
+        script.remove();
+        loadScriptWithFallback(urls, index + 1).then(resolve, reject);
+      }, 8000);
+      script.src = urls[index];
+      script.onload = function () {
+        clearTimeout(timer);
+        if (window.html2canvas) resolve(window.html2canvas);
+        else loadScriptWithFallback(urls, index + 1).then(resolve, reject);
+      };
+      script.onerror = function () {
+        clearTimeout(timer);
+        script.remove();
+        loadScriptWithFallback(urls, index + 1).then(resolve, reject);
+      };
       document.head.appendChild(script);
     });
   }
+
+  function loadHtml2Canvas() {
+    return loadScriptWithFallback([
+      'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js',
+      'https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'
+    ]);
+  }
+
+  function closeImageModal() {
+    document.getElementById('imageModal').classList.remove('show');
+    if (currentImageUrl) { URL.revokeObjectURL(currentImageUrl); currentImageUrl = null; }
+  }
+
+  function saveCurrentImage() {
+    if (!currentImageUrl) return;
+    var link = document.createElement('a');
+    link.href = currentImageUrl;
+    link.download = '大帝短跑排行榜_' + todayStr() + '.png';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  document.getElementById('downloadImageBtn').addEventListener('click', saveCurrentImage);
+  document.getElementById('closeModalBtn').addEventListener('click', closeImageModal);
+  document.getElementById('imageModal').addEventListener('click', function (e) {
+    if (e.target === this) closeImageModal();
+  });
 
   document.getElementById('exportBtn').addEventListener('click', function () {
     var btn = this;
@@ -469,19 +549,25 @@
         useCORS: true,
         logging: false,
         scrollX: 0,
-        scrollY: -window.scrollY,
-        windowWidth: document.documentElement.scrollWidth
+        scrollY: -window.scrollY
       });
     }).then(function (canvas) {
-      var link = document.createElement('a');
-      link.download = '大帝短跑排行榜_' + todayStr() + '.png';
-      link.href = canvas.toDataURL('image/png');
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      showToast('排行榜图片已生成');
+      return new Promise(function (resolve, reject) {
+        if (!canvas.toBlob) return reject(new Error('当前浏览器不支持图片生成'));
+        canvas.toBlob(function (blob) {
+          blob ? resolve(blob) : reject(new Error('图片生成失败，请稍后重试'));
+        }, 'image/png');
+      });
+    }).then(function (blob) {
+      if (currentImageUrl) URL.revokeObjectURL(currentImageUrl);
+      currentImageUrl = URL.createObjectURL(blob);
+      document.getElementById('previewImage').src = currentImageUrl;
+      document.getElementById('imageModal').classList.add('show');
+      var isTouch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      if (!isTouch) saveCurrentImage();
+      showToast(isTouch ? '图片已生成，长按图片保存到相册' : '图片已生成，可在弹窗中保存');
     }).catch(function (err) {
-      showToast('导出失败：' + (err && err.message ? err.message : '未知错误'));
+      showToast('导出失败：' + ((err && err.name ? err.name + ' ' : '') + (err && err.message ? err.message : '未知错误')));
     }).then(function () {
       btn.disabled = false;
       btn.textContent = '一键导出排行榜照片';
